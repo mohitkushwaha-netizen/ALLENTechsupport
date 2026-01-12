@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>Tech Support Dashboard</title>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.9.3/html2pdf.bundle.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/PptxGenJS/3.12.0/pptxgen.bundle.js"></script>
+
+<style>
+:root{
+    --bg:#eef2f7;
+    --card:#fff;
+    --text:#222;
+    --primary:#2a5298;
+}
+.dark{
+    --bg:#121212;
+    --card:#1e1e1e;
+    --text:#eee;
+}
+
+body{
+    margin:0;
+    font-family:Segoe UI,sans-serif;
+    background:var(--bg);
+    color:var(--text);
+}
+
+.header{
+    background:linear-gradient(135deg,#1e3c72,#2a5298);
+    color:#fff;
+    padding:20px;
+    font-size:22px;
+    display:flex;
+    justify-content:space-between;
+    align-items:center;
+}
+
+.container{padding:20px;}
+
+.card{
+    background:var(--card);
+    border-radius:12px;
+    padding:20px;
+    margin-bottom:20px;
+    box-shadow:0 8px 20px rgba(0,0,0,.1);
+}
+
+.controls input,.controls button{
+    padding:10px;
+    margin:5px;
+    border-radius:6px;
+    border:1px solid #ccc;
+}
+
+.controls button{
+    background:var(--primary);
+    color:#fff;
+    border:none;
+    cursor:pointer;
+}
+
+.kpis{
+    display:grid;
+    grid-template-columns:repeat(4,1fr);
+    gap:15px;
+}
+
+.kpi{
+    padding:15px;
+    border-radius:10px;
+    background:linear-gradient(135deg,#2a5298,#1e3c72);
+    color:white;
+    text-align:center;
+}
+
+.kpi h2{margin:5px 0;}
+
+table{
+    width:100%;
+    border-collapse:collapse;
+}
+th{
+    background:var(--primary);
+    color:#fff;
+    padding:12px;
+}
+td{
+    padding:10px;
+    border-bottom:1px solid #ddd;
+    text-align:center;
+}
+tr:hover{background:rgba(0,0,0,.05)}
+
+.green{color:#1faa00;font-weight:600}
+.yellow{color:#d4a000;font-weight:600}
+.red{color:#d10000;font-weight:600}
+
+.chart-box{height:350px}
+</style>
+</head>
+
+<body id="dashboard">
+
+<div class="header">
+📊 Tech Support Performance Dashboard
+<div>
+<button onclick="toggleDark()">🌙 Dark</button>
+<button onclick="exportPDF()">📄 PDF</button>
+<button onclick="exportPPT()">📊 PPT</button>
+</div>
+</div>
+
+<div class="container">
+
+<div class="card controls">
+<input type="file" id="upload">
+<input type="text" id="sheetUrl" placeholder="Google Sheet link" style="width:35%">
+<button onclick="loadGoogleSheet()">Load Sheet</button>
+</div>
+
+<div class="kpis">
+<div class="kpi"><div>Total Cases</div><h2 id="kTotal">0</h2></div>
+<div class="kpi"><div>Closed</div><h2 id="kClosed">0</h2></div>
+<div class="kpi"><div>Avg Time</div><h2 id="kAvg">-</h2></div>
+<div class="kpi"><div>90th %ile</div><h2 id="kP90">-</h2></div>
+</div>
+
+<div class="card">
+<table>
+<thead>
+<tr>
+<th>Owner</th><th>Closed</th><th>Esc</th><th>Working</th>
+<th>Total</th><th>Avg Time</th><th>90th %ile</th>
+</tr>
+</thead>
+<tbody id="tableBody"></tbody>
+</table>
+</div>
+
+<div class="card">
+<div class="chart-box"><canvas id="chart"></canvas></div>
+</div>
+
+</div>
+
+<script>
+let chart;
+
+/* ---------- Utilities ---------- */
+function excelDate(val){
+    if(!val) return null;
+    if(typeof val === "number"){
+        return new Date((val - 25569) * 86400 * 1000);
+    }
+    let d = new Date(val);
+    return isNaN(d) ? null : d;
+}
+
+function formatTime(hours){
+    if(!hours || isNaN(hours)) return "-";
+    let sec = Math.round(hours * 3600);
+    let h = Math.floor(sec / 3600);
+    let m = Math.floor((sec % 3600) / 60);
+    let s = sec % 60;
+    return `${h}h ${m}m ${s}s`;
+}
+
+function slaClass(h){
+    if(h <= 24) return "green";
+    if(h <= 48) return "yellow";
+    return "red";
+}
+
+/* ---------- Core Processing ---------- */
+function processData(rows){
+    if(!rows || rows.length === 0){
+        alert("No data found in sheet");
+        return;
+    }
+
+    let map = {};
+    let total = 0, closedTotal = 0;
+    let allTimes = [];
+
+    rows.forEach(r=>{
+        let owner = r["Case Owner"] || "Unassigned";
+        let status = (r["Status"] || "").toLowerCase();
+
+        if(!map[owner]){
+            map[owner] = {closed:0, esc:0, work:0, total:0, times:[]};
+        }
+
+        map[owner].total++;
+        total++;
+
+        if(status.includes("close") || status.includes("resolve")){
+            map[owner].closed++;
+            closedTotal++;
+
+            let opened = excelDate(r["Date/Time Opened"]);
+            let closed = excelDate(r["Date/Time Closed"]);
+
+            if(opened && closed){
+                let hrs = (closed - opened) / 36e5;
+                if(hrs > 0){
+                    map[owner].times.push(hrs);
+                    allTimes.push(hrs);
+                }
+            }
+        }
+        else if(status.includes("escal")){
+            map[owner].esc++;
+        }
+        else{
+            map[owner].work++;
+        }
+    });
+
+    /* KPIs */
+    document.getElementById("kTotal").innerText = total;
+    document.getElementById("kClosed").innerText = closedTotal;
+
+    let avgAll = allTimes.reduce((a,b)=>a+b,0) / allTimes.length;
+    let p90All = allTimes.sort((a,b)=>a-b)[Math.ceil(allTimes.length * 0.9)-1];
+
+    document.getElementById("kAvg").innerText = formatTime(avgAll);
+    document.getElementById("kP90").innerText = formatTime(p90All);
+
+    /* Table */
+    let tbody = document.getElementById("tableBody");
+    tbody.innerHTML = "";
+
+    let labels=[], values=[];
+
+    Object.entries(map).forEach(([owner,v])=>{
+        let avg = v.times.reduce((a,b)=>a+b,0) / v.times.length;
+        let p90 = v.times.sort((a,b)=>a-b)[Math.ceil(v.times.length*0.9)-1];
+
+        labels.push(owner);
+        values.push(v.closed);
+
+        tbody.innerHTML += `
+        <tr>
+            <td>${owner}</td>
+            <td>${v.closed}</td>
+            <td>${v.esc}</td>
+            <td>${v.work}</td>
+            <td>${v.total}</td>
+            <td class="${slaClass(avg)}">${formatTime(avg)}</td>
+            <td class="${slaClass(p90)}">${formatTime(p90)}</td>
+        </tr>`;
+    });
+
+    renderChart(labels, values);
+}
+
+/* ---------- Chart ---------- */
+function renderChart(labels, data){
+    if(chart) chart.destroy();
+    chart = new Chart(document.getElementById("chart"), {
+        type:"bar",
+        data:{
+            labels:labels,
+            datasets:[{
+                label:"Closed Cases",
+                data:data,
+                backgroundColor:"#2a5298"
+            }]
+        },
+        options:{
+            responsive:true,
+            plugins:{legend:{display:false}}
+        }
+    });
+}
+
+/* ---------- Excel Upload (FIXED) ---------- */
+document.getElementById("upload").addEventListener("change", e=>{
+    let reader = new FileReader();
+    reader.onload = evt=>{
+        let wb = XLSX.read(evt.target.result, {type:"binary"});
+        let sheetName = wb.SheetNames[0];   // ✅ FIX
+        let rows = XLSX.utils.sheet_to_json(wb.Sheets[sheetName]);
+        processData(rows);
+    };
+    reader.readAsBinaryString(e.target.files[0]);
+});
+
+/* ---------- Google Sheet ---------- */
+function loadGoogleSheet(){
+    let url = document.getElementById("sheetUrl").value.trim();
+    if(!url) return alert("Enter Google Sheet link");
+
+    fetch(url.replace("/edit","/export?format=csv"))
+    .then(r=>r.text())
+    .then(csv=>{
+        let wb = XLSX.read(csv, {type:"string"});
+        let rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]]);
+        processData(rows);
+    });
+}
+
+/* ---------- Extras ---------- */
+function toggleDark(){
+    document.body.classList.toggle("dark");
+}
+function exportPDF(){
+    html2pdf().from(document.getElementById("dashboard")).save("Tech-Dashboard.pdf");
+}
+</script>
+
+</body>
+</html>
